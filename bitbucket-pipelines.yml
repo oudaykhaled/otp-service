@@ -1,0 +1,65 @@
+﻿image: mcr.microsoft.com/dotnet/sdk:5.0
+
+pipelines:
+ default:
+     - step:
+        name: Build and Test
+        caches:
+          - dotnetcore
+        script:
+          - export export CONFIGURATION=Release
+          - apt-get update && apt-get install --yes openjdk-11-jre
+          - export PATH=\"$PATH:$HOME/.dotnet/tools\"
+          - dotnet restore ./OTPApi.sln
+          - dotnet build ./OTPApi.sln --configuration ${CONFIGURATION}
+          - dotnet test ./OTPApi.sln
+     - step:
+        name : Deploy E2E to Dockerhub
+        script:
+          - docker login --username YOUR_DOCKER_USERNAME --password YOUR_DOCKER_PASSWORD
+          - docker build -t YOUR_DOCKER_USERNAME/otp-api:e2e .
+          - docker push YOUR_DOCKER_USERNAME/otp-api:e2e
+        caches:
+          - docker
+        services:
+          - docker
+     - step:
+        name : Fetch deployment file
+        script:
+          - pipe: "atlassian/ssh-run:0.4.1"
+            variables:
+              SSH_USER: 'ec2-user'
+              SERVER: '18.213.166.217'
+              COMMAND: 'rm -rf otp-deployment && git clone git@bitbucket.org:alsirat/otp-deployment.git'
+     - step:
+        name : Deploy Test Env to EC2
+        script:
+          - pipe: "atlassian/ssh-run:0.4.1"
+            variables:
+              SSH_USER: 'ec2-user'
+              SERVER: '18.213.166.217'
+              COMMAND: 'cd otp-deployment && bash ~/otp-deployment/deployment-test.sh'
+     - step:
+        name : End to end test
+        image: postman/newman
+        script:
+          - newman --version
+          - newman run ./Postman/OTP_Postman_Collection.json -e ./Postman/OTP.postman_test_environment.json
+     - step:
+        name : Deploy to Dockerhub
+        script:
+          - docker login --username YOUR_DOCKER_USERNAME --password YOUR_DOCKER_PASSWORD
+          - docker build -t YOUR_DOCKER_USERNAME/otp-api:latest .
+          - docker push YOUR_DOCKER_USERNAME/otp-api:latest
+        caches:
+          - docker
+        services:
+          - docker
+     - step:
+        name : Deploy to EC2
+        script:
+          - pipe: "atlassian/ssh-run:0.4.1"
+            variables:
+              SSH_USER: 'ec2-user'
+              SERVER: '18.213.166.217'
+              COMMAND: 'cd otp-deployment && bash ~/otp-deployment/deployment.sh'

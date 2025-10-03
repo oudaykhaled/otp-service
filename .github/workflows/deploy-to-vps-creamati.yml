@@ -1,0 +1,133 @@
+name: Deploy to VPS (Creamati)
+
+on:
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: 'Docker registry URL'
+        required: true
+        default: 'ghcr.io'
+      service_name:
+        description: 'Service name for deployment'
+        required: true
+        default: 'one-time-password'
+      internal_port:
+        description: 'Internal port of the service'
+        required: true
+        default: '8080'
+      external_port:
+        description: 'External port of the service'
+        required: true
+        default: '10037'
+      server:
+        description: 'Server address for SSH (user@hostname)'
+        required: true
+        default: 'vps-73.fds-1.com'
+      ssh_option:
+        description: 'Choose SSH key option (swg or swt)'
+        required: true
+        default: 'ec2-user'
+      db_name:
+        description: 'Database name'
+        required: true
+        default: 'creamati-otpdb'
+      application_id:
+        description: 'Application ID for this deployment'
+        required: true
+        default: '0d51afe1-499f-4a29-a55a-36d2dd223b04'
+      twilio_phone_number:
+        description: 'Twilio phone number'
+        required: true
+        default: '+17175395597'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Debug SSH Key Format
+        run: |
+          echo "🔍 Debugging SSH key format..."
+          echo "SSH key length: $(echo -n "${{ secrets.CREAMAT_SSH_PRIVATE_KEY }}" | wc -c)"
+          echo "SSH key first 50 chars: $(echo -n "${{ secrets.CREAMAT_SSH_PRIVATE_KEY }}" | head -c 50)"
+          echo "SSH key starts with -----BEGIN: $(echo "${{ secrets.CREAMAT_SSH_PRIVATE_KEY }}" | grep -q '^-----BEGIN' && echo 'YES' || echo 'NO')"
+          echo "Testing base64 decode:"
+          echo "${{ secrets.CREAMAT_SSH_PRIVATE_KEY }}" | base64 -d | head -1 || echo "Base64 decode failed"
+
+      - name: Setup SSH Connection via Cloudflare
+        uses: ./.github/actions/cloudflare-ssh
+        with:
+          ssh-private-key: ${{ secrets.CREAMAT_SSH_PRIVATE_KEY }}
+          server-hostname: 'vps-73.fds-1.com'
+          server-user: ${{ inputs.ssh_option || 'ec2-user' }}
+          host-alias: 'fds-server'
+          cloudflare-service-token-id: ${{ secrets.CREAMAT_CLOUDFLARE_SERVICE_TOKEN_ID || '' }}
+          cloudflare-service-token-secret: ${{ secrets.CREAMAT_CLOUDFLARE_SERVICE_TOKEN_SECRET || '' }}
+
+      - name: Set up Docker Environment
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ${{ inputs.registry }} -u ${{ github.actor }} --password-stdin
+
+      - name: Build and Push Docker image
+        run: |
+          IMAGE_PATH="${{ inputs.registry }}/olivium-dev/${{ inputs.service_name }}:${{ github.run_id }}"
+          docker build -t $IMAGE_PATH .
+          docker push $IMAGE_PATH
+      
+      - name: Deploy Docker Image
+        run: |
+          IMAGE_PATH="${{ inputs.registry }}/olivium-dev/${{ inputs.service_name }}:${{ github.run_id }}"
+          
+          ssh fds-server "
+            echo '🚀 Starting deployment of ${{ inputs.service_name }}...'
+            echo '📋 Image: ${IMAGE_PATH}'
+            echo '🔌 Port mapping: ${{ inputs.external_port }} -> ${{ inputs.internal_port }}'
+            
+            # Login to GHCR first
+            echo '🔐 Logging into GHCR...'
+            echo '${{ secrets.GITHUB_TOKEN }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+            
+            # Pull the image
+            echo '📥 Pulling Docker image...'
+            docker pull '${IMAGE_PATH}' || { echo '❌ Failed to pull image'; exit 1; }
+            
+            # Remove existing service
+            echo '🔄 Removing existing service...'
+            docker service rm ${{ inputs.service_name }} || echo 'Service not found. Continuing...'
+            
+            # Wait for service to be removed
+            sleep 5
+            
+            # ✅ CORRECTED: Use VPS local PostgreSQL connection
+            # The Docker container on VPS connects directly to localhost:5432 (no tunnel needed inside VPS)
+            DB_CONNECTION_STRING='Host=192.168.2.73;Database=${{ inputs.db_name }};Username=postgres;Password=newpassword;Trust Server Certificate=true;Port=5432'
+            echo '🗄️  Using VPS local PostgreSQL connection (192.168.2.73:5432)'
+            
+            # Create new service with SKIP_DB_INIT to prevent startup migrations
+            echo '🚀 Creating new service...'
+            docker service create \
+              --name ${{ inputs.service_name }} \
+              --publish published=${{ inputs.external_port }},target=${{ inputs.internal_port }},mode=host \
+              --replicas 1 \
+              --env ConnectionStrings__DefaultConnection=\"\$DB_CONNECTION_STRING\" \
+              --env SKIP_DB_INIT=true \
+              --env Twilio_Config__TWILIO_ACCOUNT_SID='ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' \
+              --env Twilio_Config__TWILIO_AUTH_TOKEN='6b8c578712f37710e26c85ae4db88306' \
+              --env Twilio_Config__TWILIO_PHONE_NUMBER='${{ inputs.twilio_phone_number }}' \
+              --env Mock__IsMock='false' \
+              --env DefaultApplication__Id='${{ inputs.application_id }}' \
+              '${IMAGE_PATH}' || { echo '❌ Failed to create service'; exit 1; }
+            
+            # Wait for service to be ready
+            echo '⏳ Waiting for service to start...'
+            sleep 15
+            
+            echo '✅ Service deployment completed!'
+          "

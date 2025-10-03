@@ -1,0 +1,141 @@
+{
+	"info": {
+		"_postman_id": "aeb71141-117f-4e3b-932a-f67e071d727c",
+		"name": "OTP Collection",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "4683625"
+	},
+	"item": [
+		{
+			"name": "Send OTP",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"\r",
+							"// check if status code 201\r",
+							"pm.test(\"Status Code is 200\", () => {\r",
+							"    pm.response.to.have.status(200);\r",
+							"});\r",
+							"\r",
+							"// get the reponse\r",
+							"const jsonData = pm.response.json();\r",
+							"console.log(jsonData);\r",
+							"\r",
+							"// Schema of response object\r",
+							"pm.test(\"Schema of response\", () => {\r",
+							"    pm.expect(jsonData).to.have.all.keys(\"message\",\"status\");\r",
+							"});\r",
+							"\r",
+							"// data types of response\r",
+							"pm.test(\"test data of the response\", () => {\r",
+							"    pm.expect(jsonData).to.be.an(\"object\");\r",
+							"    pm.expect(jsonData.message).to.be.a(\"string\");\r",
+							"    pm.expect(jsonData.status).to.be.a(\"number\");\r",
+							"});\r",
+							"\r",
+							"var requestJsonBody = JSON.parse(pm.request.body.raw);\r",
+							"pm.test(\"Test body schema\", () => {\r",
+							"  pm.expect(requestJsonBody).to.have.all.keys(\"phoneNumber\");\r",
+							"});\r",
+							"pm.test(\"Test body sent\", () => {\r",
+							"    pm.expect(requestJsonBody.phoneNumber).to.be.a(\"string\");\r",
+							"\r",
+							"});\r",
+							""
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\r\n  \"phoneNumber\": \"+201124841951\"\r\n}"
+				},
+				"url": {
+					"raw": "{{OTP_URL}}/SendOTP",
+					"host": [
+						"{{OTP_URL}}"
+					],
+					"path": [
+						"SendOTP"
+					]
+				}
+			},
+			"response": []
+		},
+		{
+			"name": "Validate OTP",
+			"event": [
+				{
+					"listen": "test",
+					"script": {
+						"exec": [
+							"\r",
+							"// check if status code 202\r",
+							"pm.test(\"Status Code is 200\", () => {\r",
+							"    pm.response.to.have.status(200);\r",
+							"});\r",
+							"\r",
+							"var requestJsonBody = JSON.parse(pm.request.body.raw);\r",
+							"pm.test(\"Test body schema\", () => {\r",
+							"  pm.expect(requestJsonBody).to.have.all.keys(\"phoneNumber\", \"otp\");\r",
+							"});\r",
+							"pm.test(\"Test body sent\", () => {\r",
+							"     pm.expect(requestJsonBody.phoneNumber).to.be.a(\"string\");\r",
+							"    pm.expect(requestJsonBody.otp).to.be.a(\"string\");\r",
+							"\r",
+							"});\r",
+							""
+						],
+						"type": "text/javascript"
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\r\n  \"phoneNumber\": \"+201124841951\",\r\n  \"otp\": \"1234\"\r\n}"
+				},
+				"url": {
+					"raw": "{{OTP_URL}}/ValidateOTP",
+					"host": [
+						"{{OTP_URL}}"
+					],
+					"path": [
+						"ValidateOTP"
+					]
+				}
+			},
+			"response": []
+		}
+	],
+	"variable": [
+		{
+			"key": "API_URL_OTP",
+			"value": "https://localhost:44395"
+		},
+		{
+			"key": "OTP_URL",
+			"value": "http://18.213.166.217:8000/api/User"
+		}
+	]
+}

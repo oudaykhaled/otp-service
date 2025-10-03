@@ -1,0 +1,122 @@
+name: Deploy to FDS1
+
+on:
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: 'Docker registry URL'
+        required: true
+        default: 'ghcr.io'
+      service_name:
+        description: 'Service name for deployment'
+        required: true
+        default: 'one-time-password'
+      internal_port:
+        description: 'Internal port of the service'
+        required: true
+        default: '8080'
+      external_port:
+        description: 'External port of the service'
+        required: true
+        default: '10037'
+      server:
+        description: 'Server address for SSH (user@hostname)'
+        required: true
+        default: 'ssh.fds-1.com'
+      ssh_option:
+        description: 'Choose SSH key option (swg or swt)'
+        required: true
+        default: 'ec2-user'
+      db_name:
+        description: 'Database name'
+        required: true
+        default: 'rahma-otpdb'
+      application_id:
+        description: 'Application ID for this deployment'
+        required: true
+        default: '0d51afe1-499f-4a29-a55a-36d2dd223b04'
+      twilio_phone_number:
+        description: 'Twilio phone number'
+        required: true
+        default: '+17175395597'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup SSH Connection via Cloudflare
+        uses: ./.github/actions/cloudflare-ssh
+        with:
+          ssh-private-key: ${{ secrets.FDS_1_SSH_PRIVATE_KEY }}
+          server-hostname: ${{ inputs.server }}
+          server-user: ${{ inputs.ssh_option }}
+          host-alias: 'fds-server'
+
+      - name: Set up Docker Environment
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ${{ inputs.registry }} -u ${{ github.actor }} --password-stdin
+
+      - name: Build and Push Docker image
+        run: |
+          IMAGE_PATH="${{ inputs.registry }}/olivium-dev/${{ inputs.service_name }}:${{ github.run_id }}"
+          docker build -t $IMAGE_PATH .
+          docker push $IMAGE_PATH
+      
+      - name: Deploy Docker Image
+        run: |
+          IMAGE_PATH="${{ inputs.registry }}/olivium-dev/${{ inputs.service_name }}:${{ github.run_id }}"
+          
+          ssh fds-server "
+            echo '🚀 Starting deployment of ${{ inputs.service_name }}...'
+            echo '📋 Image: ${IMAGE_PATH}'
+            echo '🔌 Port mapping: ${{ inputs.external_port }} -> ${{ inputs.internal_port }}'
+            
+            # Login to GHCR first
+            echo '🔐 Logging into GHCR...'
+            echo '${{ secrets.GITHUB_TOKEN }}' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+            
+            # Pull the image
+            echo '📥 Pulling Docker image...'
+            docker pull '${IMAGE_PATH}' || { echo '❌ Failed to pull image'; exit 1; }
+            
+            # Remove existing service
+            echo '🔄 Removing existing service...'
+            docker service rm ${{ inputs.service_name }} || echo 'Service not found. Continuing...'
+            
+            # Wait for service to be removed
+            sleep 5
+            
+            # ✅ CORRECTED: Use FDS1 local PostgreSQL connection
+            # The Docker container on FDS1 connects directly to localhost:5432 (no tunnel needed inside FDS1)
+            DB_CONNECTION_STRING='Host=192.168.2.30;Database=${{ inputs.db_name }};Username=dbadmin;Password=secure_password_123;Trust Server Certificate=true;Port=5432'
+            echo '🗄️  Using FDS1 local PostgreSQL connection (192.168.2.30:5432)'
+            
+            # Create new service with SKIP_DB_INIT to prevent startup migrations
+            echo '🚀 Creating new service...'
+            docker service create \
+              --name ${{ inputs.service_name }} \
+              --publish published=${{ inputs.external_port }},target=${{ inputs.internal_port }},mode=host \
+              --replicas 1 \
+              --env ConnectionStrings__DefaultConnection=\"\$DB_CONNECTION_STRING\" \
+              --env SKIP_DB_INIT=true \
+              --env Twilio_Config__TWILIO_ACCOUNT_SID='ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' \
+              --env Twilio_Config__TWILIO_AUTH_TOKEN='6b8c578712f37710e26c85ae4db88306' \
+              --env Twilio_Config__TWILIO_PHONE_NUMBER='${{ inputs.twilio_phone_number }}' \
+              --env Mock__IsMock='false' \
+              --env DefaultApplication__Id='${{ inputs.application_id }}' \
+              '${IMAGE_PATH}' || { echo '❌ Failed to create service'; exit 1; }
+            
+            # Wait for service to be ready
+            echo '⏳ Waiting for service to start...'
+            sleep 15
+            
+            echo '✅ Service deployment completed!'
+          "

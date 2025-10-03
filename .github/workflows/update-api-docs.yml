@@ -1,0 +1,199 @@
+name: Update API Documentation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master, main ]
+    paths:
+      - 'OTPApi/**'
+
+jobs:
+  update-docs:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout otp-service
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build and Generate Swagger
+        run: |
+          echo "Building project..."
+          dotnet restore OTPApi/OTPApi.csproj
+          dotnet build OTPApi/OTPApi.csproj --configuration Release
+          
+          echo "Starting API..."
+          cd OTPApi
+          # Use mock configuration to avoid database dependencies
+          export Mock__IsMock=true
+          export ConnectionStrings__DefaultConnection="Host=localhost;Database=mock;Username=mock;Password=mock"
+          export Twilio_Config__AccountSid="mock"
+          export Twilio_Config__AuthToken="mock"
+          export Twilio_Config__FromNumber="+1234567890"
+          export DefaultApplication__ApplicationId="mock-app"
+          export DefaultApplication__ApplicationName="Mock Application"
+          
+          dotnet run --no-build --configuration Release --urls "http://localhost:5000" &
+          APP_PID=$!
+          
+          echo "Waiting for API to start..."
+          for i in {1..30}; do
+            if curl -s http://localhost:5000/swagger/v1/swagger.json > /dev/null 2>&1; then
+              echo "API is ready!"
+              break
+            fi
+            if [ $i -eq 30 ]; then
+              echo "API failed to start"
+              kill $APP_PID || true
+              exit 1
+            fi
+            sleep 2
+          done
+          
+          echo "Downloading swagger.json..."
+          curl -s http://localhost:5000/swagger/v1/swagger.json > ../swagger.json
+          kill $APP_PID || true
+          
+          if [ ! -f "../swagger.json" ]; then
+            echo "Failed to generate swagger.json"
+            exit 1
+          fi
+          
+          echo "Swagger generated successfully"
+
+      - name: Validate Swagger
+        run: |
+          if [ ! -s swagger.json ]; then
+            echo "Error: swagger.json is empty"
+            exit 1
+          fi
+          
+          file_size=$(wc -c < swagger.json | tr -d ' ')
+          echo "File size: $file_size bytes"
+          
+          if [ "$file_size" -lt 100 ]; then
+            echo "Error: swagger.json too small"
+            exit 1
+          fi
+          
+          if ! python3 -m json.tool swagger.json > /dev/null 2>&1; then
+            echo "Error: Invalid JSON"
+            exit 1
+          fi
+          
+          if ! grep -q '"openapi"' swagger.json; then
+            echo "Error: Missing openapi field"
+            exit 1
+          fi
+          
+          echo "Validation passed!"
+
+      - name: Check API_DOCS_TOKEN
+        id: check_token
+        run: |
+          if [ -n "${{ secrets.API_DOCS_TOKEN }}" ]; then
+            echo "token_available=true" >> $GITHUB_OUTPUT
+            echo "API_DOCS_TOKEN is configured"
+          else
+            echo "token_available=false" >> $GITHUB_OUTPUT
+            echo "API_DOCS_TOKEN is not configured"
+          fi
+
+      - name: Show instructions if no token
+        if: steps.check_token.outputs.token_available != 'true'
+        run: |
+          echo "=================================================="
+          echo "API_DOCS_TOKEN Secret Not Configured"
+          echo "=================================================="
+          echo ""
+          echo "Swagger generation completed successfully!"
+          echo "The swagger.json file has been generated and validated."
+          echo ""
+          echo "To enable automatic documentation updates:"
+          echo "1. Go to https://github.com/settings/tokens"
+          echo "2. Create a Personal Access Token with 'repo' scope"
+          echo "3. Add it as 'API_DOCS_TOKEN' in repository secrets:"
+          echo "   https://github.com/${{ github.repository }}/settings/secrets/actions"
+          echo "4. Re-run this workflow"
+          echo ""
+          echo "=================================================="
+
+      - name: Upload swagger artifact
+        if: steps.check_token.outputs.token_available != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: swagger-json
+          path: swagger.json
+          retention-days: 30
+
+      - name: Checkout API docs repository
+        if: steps.check_token.outputs.token_available == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: olivium-dev/olivium-api-docs
+          token: ${{ secrets.API_DOCS_TOKEN }}
+          path: api-docs
+
+      - name: Update documentation
+        if: steps.check_token.outputs.token_available == 'true'
+        run: |
+          echo "Updating API documentation repository..."
+          
+          mkdir -p api-docs/otp-service
+          cp swagger.json api-docs/otp-service/
+          cp README.md api-docs/otp-service/README.md || echo "No README.md found"
+          
+          if [ ! -f "api-docs/otp-service/swagger.json" ]; then
+            echo "Error: Failed to copy swagger.json"
+            exit 1
+          fi
+          
+          echo "Files copied successfully"
+
+      - name: Commit and push changes
+        if: steps.check_token.outputs.token_available == 'true'
+        working-directory: ./api-docs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          
+          git add otp-service/
+          
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          
+          git commit -m "Update otp-service API documentation from ${{ github.sha }}"
+          git push
+
+      - name: Create summary
+        if: always()
+        run: |
+          echo "## API Documentation Pipeline Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          if [ "${{ steps.check_token.outputs.token_available }}" == "true" ]; then
+            echo "### Documentation Updated Successfully" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "Updated files in olivium-api-docs repository:" >> $GITHUB_STEP_SUMMARY
+            echo "- otp-service/swagger.json" >> $GITHUB_STEP_SUMMARY
+            echo "- otp-service/README.md" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "[View Documentation Repository](https://github.com/olivium-dev/olivium-api-docs)" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "### Swagger Generated Successfully" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "API_DOCS_TOKEN not configured - swagger.json uploaded as artifact" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "Download the artifact from this workflow run to access the generated swagger.json" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Workflow Details:**" >> $GITHUB_STEP_SUMMARY
+          echo "- Triggered by: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Branch: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Commit: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
